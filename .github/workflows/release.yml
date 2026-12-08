@@ -1,0 +1,28 @@
+name: Publish Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Publish the verified Windows CI package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $commit = git rev-parse 'HEAD^{commit}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.github/scripts/Publish-Release.ps1 -Tag $env:GITHUB_REF_NAME -Commit $commit `
+            -Destination (Join-Path $env:RUNNER_TEMP 'ace68k-release')

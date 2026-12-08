@@ -1,0 +1,42 @@
+name: Windows x64
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare SDL3
+        run: |
+          $sdl = & ./.github/scripts/Get-Sdl.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'ace68k-sdl')
+          "ACE68K_SDL_DIR=$sdl" >> $env:GITHUB_ENV
+      - name: Configure
+        run: cmake --preset windows-x64-sdl "-DSDL3_DIR=$env:ACE68K_SDL_DIR"
+      - name: Build Release
+        run: cmake --build --preset windows-x64-sdl -- /nr:false
+      - name: Test Release
+        run: ctest --preset windows-x64-sdl
+      - name: Package and checksum
+        run: |
+          & ./.github/scripts/New-ReleaseArchive.ps1 -BuildDirectory build/windows-x64-sdl/Release -Destination out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ace68k-windows-x64
+          path: |
+            out/ace68k-*-windows-x64.zip
+            out/ace68k-*-windows-x64.zip.sha256
+          if-no-files-found: error

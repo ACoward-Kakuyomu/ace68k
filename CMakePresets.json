@@ -1,0 +1,49 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-x64",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-x64"
+    },
+    {
+      "name": "windows-x64-sdl",
+      "inherits": "windows-x64",
+      "binaryDir": "${sourceDir}/build/windows-x64-sdl",
+      "cacheVariables": {
+        "ACE68K_BUILD_FRONTEND": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-x64-sdl",
+      "inherits": "windows-x64",
+      "configurePreset": "windows-x64-sdl"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "windows-x64-sdl",
+      "inherits": "windows-x64",
+      "configurePreset": "windows-x64-sdl"
+    }
+  ]
+}
