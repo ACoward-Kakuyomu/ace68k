@@ -26,6 +26,7 @@ public:
     std::optional<std::uint32_t> rejected;
     std::optional<std::uint8_t> vector;
     unsigned acknowledged{};
+    std::size_t transfersAtIack{};
     bool autoVector = true;
 
     void word(std::uint32_t address, std::uint16_t value)
@@ -65,6 +66,7 @@ public:
     std::optional<std::uint8_t> acknowledgeInterrupt(unsigned level) override
     {
         acknowledged = level;
+        transfersAtIack = transfers.size();
         return autoVector ? CpuBus::acknowledgeInterrupt(level) : vector;
     }
 };
@@ -344,8 +346,12 @@ void exceptionsAndInterrupts()
     bus.word(64 * 4, 0);
     bus.word(64 * 4 + 2, 0x260);
     cpu.setInterruptLevel(2);
+    const auto beforeIack = bus.transfers.size();
     expect(cpu.step().status == StepStatus::exception && state.pc == 0x260 && bus.acknowledged == 2,
         "IACK can return a device vector");
+    expect(bus.transfersAtIack == beforeIack + 1
+        && bus.transfers[beforeIack].write && bus.transfers[beforeIack].address == state.ssp + 4,
+        "IACK follows the stacked PC low word and precedes the remaining frame writes");
     bus.vector.reset();
     bus.word(24 * 4 + 2, 0x280);
     cpu.setInterruptLevel(3);

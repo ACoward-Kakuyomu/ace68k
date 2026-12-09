@@ -40,6 +40,8 @@
 
 描画フィルター（既定は Pixel Art）、XVI の音声フィルター、デバイスウェイトは **マシン → 設定** で切り替えられます。音声フィルターとデバイスウェイトの既定は有効です。
 
+デバイスウェイトは GVRAM／TVRAM のバス待ち、MFP の読み出し待ち、フロッピーのシーク・回転待ちに適用されます。
+
 **表示 → ストレッチ** では、960×720 の映像領域に対して 1.0／0.5／1.5／2.0／3.0／4.0 倍の固定サイズを選べます。既定は 1.0 倍で、倍率は設定ファイルに保存します。全画面からウィンドウに戻ると選んだ倍率が適用されます。
 
 終了時の表示モードと最後のウィンドウ位置は、次回起動時に復元されます。保存した位置が画面外になる場合は、利用できる画面で操作できる位置へ調整します。全画面のアクセスランプ帯の左右端は、ゲスト映像の左右端にそろいます。
@@ -96,6 +98,8 @@ The bottom strip shows one indicator per floppy drive and a shared HDD indicator
 | MIDI output | Choose a Windows output device under **Machine → MIDI Output**. MIDI transmission pauses at full speed |
 
 The **Machine → Settings** menu controls the scaling filter (Pixel Art by default), the XVI audio filters, and device waits. Audio filtering and device waits are enabled by default.
+
+Device waits apply to GVRAM and TVRAM bus accesses, MFP reads, and floppy seek and rotational delays.
 
 **View → Stretch** selects a fixed window size of 1.0×, 0.5×, 1.5×, 2.0×, 3.0×, or 4.0× the base 960×720 video area. The default is 1.0×. The selected factor is saved and takes effect again when returning from fullscreen.
 

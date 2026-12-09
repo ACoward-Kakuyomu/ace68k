@@ -26,6 +26,7 @@ public:
     void clearMediaIrq() { mediaIrq_ = false; }
     void terminalCount();
     void advance(std::uint32_t ns);
+    void advance(std::uint32_t ns, std::optional<std::uint32_t> deadline);
     std::optional<std::uint32_t> nextEvent() const;
 
 private:

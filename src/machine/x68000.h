@@ -84,13 +84,15 @@ private:
     std::optional<std::uint16_t> peekPeripheral(std::uint32_t address, AccessWidth width) const;
     bool writePeripheral(std::uint32_t address, AccessWidth width, std::uint16_t value);
     void addVramWait(std::uint32_t address);
+    void advanceCpuPhase(std::uint32_t offset);
+    unsigned finishCpuStep(std::uint32_t elapsed, std::uint32_t interruptTail);
     void syncVideoPins();
     void syncDiskInterrupts();
     void serviceDiskDma();
     void serviceAudioDma();
     std::optional<unsigned> hardDiskRegister(std::uint32_t address) const;
     bool hardDmaRequested() const;
-    void advance(std::uint32_t ns);
+    unsigned advance(std::uint32_t ns, std::uint32_t interruptTail = 0);
     std::uint32_t nextEvent() const;
 
     X68000Roms roms_;
@@ -115,7 +117,10 @@ private:
     std::uint32_t supervisorEnd_{};
     std::optional<X68000BusFault> fault_;
     bool deviceWaits_{};
-    std::optional<std::uint32_t> cpuVramWaitNs_;
+    std::optional<std::uint32_t> cpuBusWaitNs_;
+    std::uint32_t cpuCycleNs_{};
+    std::uint32_t cpuTransferNs_{};
+    std::uint32_t cpuPhaseNs_{};
 };
 
 class X68000 {

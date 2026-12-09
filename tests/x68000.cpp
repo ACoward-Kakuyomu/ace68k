@@ -759,6 +759,67 @@ void inputPorts()
         && bus.peek(0xe98001, byte, supervisor) == 4, "Mouse Y saturates as signed -128 and FIFO drains");
 }
 
+void videoIrqPhases()
+{
+    // R0=5 and R7=1 at the 69.552 MHz /2 dot clock put V-DISP fall at 2761 ns.
+    // With seven NOPs the fall is after the last NOP's IPL sample, before BTST starts.
+    for (const unsigned nops : {5u, 7u}) {
+        std::vector<std::uint16_t> code{0x46fc, 0x2000}; // MOVE #$2000,SR
+        code.insert(code.end(), nops, 0x4e71);
+        code.insert(code.end(), {0x0839, 4, 0x00e8, 0x8001, 0x4e71, 0x60fe});
+        X68000 machine(images(code));
+        machine.reset();
+        machine.step();
+        auto& bus = machine.bus();
+        const std::array<std::uint16_t, 8> timing{5, 0, 0, 1, 5, 0, 0, 1};
+        for (unsigned i = 0; i < timing.size(); ++i) {
+            expect(bus.write(0xe80000 + i * 2, word, supervisor, timing[i]), "Set CRTC timing");
+        }
+        expect(bus.write(0xe80012, word, supervisor, 4), "Set the raster comparison to line 4");
+        putByte(bus, 0xe80029, 0x16);
+        putByte(bus, 0xe88017, 0x48); // Software EOI
+        putByte(bus, 0xe88003, 0);
+        putByte(bus, 0xe88007, 0x20);
+        putByte(bus, 0xe88013, 0x20);
+        putByte(bus, 0xe8801f, 1);
+        putByte(bus, 0xe88019, 8);
+        expect(bus.write(0x4d * 4 + 2, word, supervisor, 0x400), "Install Timer A vector");
+        expect(bus.write(0x4e * 4 + 2, word, supervisor, 0x420), "Install raster IRQ vector");
+        expect(bus.write(0x400, word, supervisor, 0x4e73)
+            && bus.write(0x420, word, supervisor, 0x4e73), "Install RTE handlers");
+        for (unsigned i = 0; i < nops; ++i) {
+            expect(machine.step().cycles == 4, "Execute NOP before GPIP read");
+        }
+        expect(bus.video().signals().verticalDisplay == (nops == 5), "Set edge on either side of BTST entry");
+        const auto readStart = machine.nanoseconds();
+        const auto btst = machine.step();
+        expect(btst.status == StepStatus::executed && btst.cycles == 20,
+            "An edge after IPL sampling leaves the following BTST eligible to execute");
+        expect((machine.cpuState().sr & 4) && machine.nanoseconds() - readStart == 2430,
+            "GPIP data is sampled after the falling edge within BTST's existing cycle budget");
+        expect(bus.peek(0xe8800b, byte, supervisor) == 0x20 && bus.peek(0xe8800f, byte, supervisor) == 0,
+            "Timer A remains pending until the following IACK");
+        const bool rasterBeforeIack = nops == 7;
+        if (rasterBeforeIack) {
+            // The raster-4 edge arrives at 5522 ns, after BTST's
+            // 5230 ns endpoint and before IACK reads the vector.
+            putByte(bus, 0xe88007, 0x60);
+            putByte(bus, 0xe88013, 0x60);
+        }
+        const auto ackStart = machine.nanoseconds();
+        const auto resumePc = machine.cpuState().pc;
+        const auto ack = machine.step();
+        expect(ack.cycles == 44 && machine.nanoseconds() - ackStart == 4400
+            && machine.cpuState().pc == (rasterBeforeIack ? 0x420 : 0x400)
+            && bus.peek(0xe8800f, byte, supervisor) == (rasterBeforeIack ? 0x40 : 0x20)
+            && bus.peek(0xe8800b, byte, supervisor) == (rasterBeforeIack ? 0x20 : 0),
+            "IACK selects the highest pending MFP source at its bus phase within 44 cycles");
+        expect(bus.peek(0x1ffa, word, supervisor) == 0x2004, "IACK saves the condition from the GPIP read");
+        expect(machine.step().cycles == 20 && machine.cpuState().pc == resumePc && (machine.cpuState().sr & 4),
+            "RTE restores the GPIP result and resumes after BTST");
+    }
+}
+
 void guestIrq()
 {
     // MOVE.B #$40,$E88017; enable and unmask Timer D; load and start it; STOP #$2000.
@@ -788,6 +849,26 @@ void guestIrq()
     }
     expect(bus.peek(0x420, byte, supervisor) == 0x5a && machine.cpuState().pc == 0xff003c,
         "The MFP handler writes a result and RTE resumes after STOP");
+
+    std::vector<std::uint16_t> nops{0x46fc, 0x2000}; // MOVE #$2000,SR
+    nops.insert(nops.end(), 11, 0x4e71);
+    X68000 lateTimer(images(nops));
+    lateTimer.reset();
+    lateTimer.step();
+    auto& lateBus = lateTimer.bus();
+    putByte(lateBus, 0xe88017, 0x40);
+    putByte(lateBus, 0xe88009, 0x10);
+    putByte(lateBus, 0xe88015, 0x10);
+    putByte(lateBus, 0xe88025, 1);
+    putByte(lateBus, 0xe8801d, 3); // Timer D expires at 4000 ns, after NOP 10 samples IPL.
+    expect(lateBus.write(0x44 * 4 + 2, word, supervisor, 0x400), "Install the late Timer D vector");
+    for (int i = 0; i < 10; ++i) {
+        expect(lateTimer.step().cycles == 4, "NOPs reach Timer D expiry");
+    }
+    expect(lateBus.interruptLevel() == 6 && lateTimer.step().cycles == 4,
+        "A timer expiry at the instruction endpoint is visible after the IPL sample");
+    expect(lateTimer.step().cycles == 44 && lateTimer.cpuState().pc == 0x400,
+        "The next IPL sample takes the pending MFP timer interrupt");
 
     X68000 serial(images({0x4e72, 0x2000, 0x60fe}));
     serial.reset();
@@ -1128,6 +1209,39 @@ void floppyTiming()
     expect(bus.peek(0xe94001, byte, supervisor) == 0x81, "The machine enables waits for the next seek");
 }
 
+void mfpReadWait()
+{
+    X68000 machine(images({
+        0x207c, 0x00e8, 0x8000, // MOVEA.L #$E88000,A0
+        0x1028, 0x0001,         // MOVE.B 1(A0),D0
+        0x3010,                 // MOVE.W (A0),D0
+        0x2010,                 // MOVE.L (A0),D0
+        0x1140, 0x0003,         // MOVE.B D0,3(A0)
+        0x3010,                 // Read at 16 MHz, waits enabled
+        0x3010,                 // Read at 16 MHz, waits disabled
+        0x3010,                 // Read at 16 MHz, waits enabled again
+    }));
+    machine.reset();
+    const auto step = [&machine](unsigned cycles, unsigned elapsed, std::string_view message) {
+        const auto start = machine.nanoseconds();
+        const auto startCycles = machine.cycles();
+        const auto result = machine.step();
+        expect(result.status == StepStatus::executed && result.cycles == cycles
+            && machine.cycles() - startCycles == cycles && machine.nanoseconds() - start == elapsed, message);
+    };
+    step(12, 1200, "Loading the MFP address adds no wait");
+    step(12, 1630, "An MFP byte read adds 430 ns at 10 MHz");
+    step(8, 1230, "An MFP word read adds one wait");
+    step(12, 2060, "An MFP long read adds two waits");
+    step(12, 1200, "An MFP write has no read wait");
+    machine.setCpuMode(X68000CpuMode::mhz16);
+    step(8, 738, "An MFP read adds 258 ns at 16 MHz");
+    machine.bus().setDeviceWaits(false);
+    step(8, 480, "Disabling device waits removes the MFP read wait");
+    machine.bus().setDeviceWaits(true);
+    step(8, 738, "Enabling device waits restores MFP read timing");
+}
+
 void diskIo()
 {
     X68000 machine(images({0x60fe}));
@@ -1309,11 +1423,13 @@ int main(int argc, char** argv)
             guestDisplay(argc == 3 ? argv[2] : nullptr);
         } else if (test == "mfp") {
             mfpTimers();
+            mfpReadWait();
         } else if (test == "input") {
             inputPorts();
         } else if (test == "system_io") {
             systemIo();
         } else if (test == "guest_irq") {
+            videoIrqPhases();
             guestIrq();
         } else if (test == "disk") {
             diskIo();

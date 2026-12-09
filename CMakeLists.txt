@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ace68k VERSION 1.0.0 LANGUAGES CXX)
+project(ace68k VERSION 1.0.1 LANGUAGES CXX)
 
 add_library(ace68k_cpu STATIC src/cpu/m68000.cpp)
 target_include_directories(ace68k_cpu PUBLIC src)

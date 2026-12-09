@@ -175,9 +175,8 @@ StepResult M68000::step()
         const unsigned level = pendingLevelSeven_ ? 7 : interruptLevel_;
         if (pendingLevelSeven_ || (level < 7 && level > ((state_.sr & interruptMask) >> 8))) {
             pendingLevelSeven_ = false;
-            const auto vector = bus_.acknowledgeInterrupt(level);
             entering = true;
-            enterException(vector ? (*vector == 0 ? 15 : *vector) : 24, state_.pc, level);
+            enterException(0, state_.pc, level);
             return {StepStatus::exception, 44, 0};
         }
         if (state_.stopped) {
@@ -259,6 +258,11 @@ void M68000::enterException(unsigned vector, std::uint32_t savedPc, unsigned lev
     };
     const auto common = access ? 8u : 0u;
     save(common + 4, static_cast<std::uint16_t>(savedPc));
+    if (level) {
+        // The vectored interrupt cycle follows the write of the low PC word.
+        const auto acknowledged = bus_.acknowledgeInterrupt(level);
+        vector = acknowledged ? (*acknowledged == 0 ? 15 : *acknowledged) : 24;
+    }
     save(common, savedSr);
     save(common + 2, static_cast<std::uint16_t>(savedPc >> 16));
     if (access) {

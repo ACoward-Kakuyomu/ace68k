@@ -1,6 +1,7 @@
 #include "machine/x68000_fdc.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdlib>
 #include <stdexcept>
 #include <utility>
@@ -468,38 +469,48 @@ void X68000Fdc::terminalCount()
 void X68000Fdc::advance(std::uint32_t ns)
 {
     while (ns) {
-        const auto interval = std::min(ns, nextEvent().value_or(ns));
+        const auto deadline = nextEvent();
+        const auto interval = std::min(ns, deadline.value_or(ns));
+        advance(interval, deadline);
         ns -= interval;
-        timeNs_ += interval;
-        for (unsigned i = 0; i < connectedDrives_; ++i) {
-            auto& drive = drives_[i];
-            if (drive.seekTime && !(drive.seekTime -= interval)) {
-                drive.cylinder = drive.seekTarget;
-                drive.nextId = 0;
-                drive.seekStatus = static_cast<std::uint8_t>(drive.seekResult
-                    | (ready(i) ? 0 : abnormal | notReady));
-            }
-        }
-        if (!byteTime_ || (byteTime_ -= interval)) continue;
-        if (phase_ == Phase::readId) {
-            finish(ready(unit_) ? 0 : abnormal | notReady);
-            continue;
-        }
-        if (byteReady_) {
-            finish(abnormal, overrun);
-            continue;
-        }
-        if (boundary_) {
-            if (!nextSector()) {
-                finish(abnormal, 0x80);
-                continue;
-            }
-            beginSector(true);
-            if (!transferring() || byteTime_) continue;
-        }
-        byteReady_ = true;
-        byteTime_ = byteNs;
     }
+}
+
+void X68000Fdc::advance(std::uint32_t ns, std::optional<std::uint32_t> deadline)
+{
+    // The machine has already limited this interval to the controller deadline.
+    // Keep rotation time running even with no transfer or seek scheduled.
+    assert(!deadline || ns <= *deadline);
+    timeNs_ += ns;
+    if (!deadline) return;
+    for (unsigned i = 0; i < connectedDrives_; ++i) {
+        auto& drive = drives_[i];
+        if (drive.seekTime && !(drive.seekTime -= ns)) {
+            drive.cylinder = drive.seekTarget;
+            drive.nextId = 0;
+            drive.seekStatus = static_cast<std::uint8_t>(drive.seekResult
+                | (ready(i) ? 0 : abnormal | notReady));
+        }
+    }
+    if (!byteTime_ || (byteTime_ -= ns)) return;
+    if (phase_ == Phase::readId) {
+        finish(ready(unit_) ? 0 : abnormal | notReady);
+        return;
+    }
+    if (byteReady_) {
+        finish(abnormal, overrun);
+        return;
+    }
+    if (boundary_) {
+        if (!nextSector()) {
+            finish(abnormal, 0x80);
+            return;
+        }
+        beginSector(true);
+        if (!transferring() || byteTime_) return;
+    }
+    byteReady_ = true;
+    byteTime_ = byteNs;
 }
 
 std::optional<std::uint32_t> X68000Fdc::nextEvent() const

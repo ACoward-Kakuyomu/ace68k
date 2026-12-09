@@ -41,8 +41,15 @@ constexpr unsigned fastCycleNs = 60;
 // XVI at 10 MHz: published VRAM read timings, with estimated RAM refresh included in the baseline.
 constexpr unsigned gvramWaitNs = 97;
 constexpr unsigned tvramWaitNs = 211;
+// XVI at 10 MHz: TST.B on MFP GPIP takes 430 ns longer than the RAM reference.
+constexpr unsigned mfpReadWaitNs = 430;
+constexpr unsigned busClocks = 4;
+constexpr unsigned dataLatchHalfClocks = 7; // End of S6.
+constexpr unsigned iplTailHalfClocks = 3; // End of S4 to the end of the bus cycle.
+constexpr unsigned iackStartClocks = 6 + busClocks; // Internal cycles and saved PC low word.
 constexpr unsigned fastGvramWaitNs = (gvramWaitNs * fastCycleNs + slowCycleNs / 2) / slowCycleNs;
 constexpr unsigned fastTvramWaitNs = (tvramWaitNs * fastCycleNs + slowCycleNs / 2) / slowCycleNs;
+constexpr unsigned fastMfpReadWaitNs = (mfpReadWaitNs * fastCycleNs + slowCycleNs / 2) / slowCycleNs;
 
 unsigned ramBytes(unsigned mib)
 {
@@ -380,23 +387,71 @@ void X68000Bus::setDeviceWaits(bool enabled)
 
 void X68000Bus::addVramWait(std::uint32_t address)
 {
-    if (address >= X68000Video::gvramBase && address < X68000Video::crtcBase && cpuVramWaitNs_) {
+    if (address >= X68000Video::gvramBase && address < X68000Video::crtcBase && cpuBusWaitNs_) {
         const bool graphics = address < X68000Video::tvramBase;
-        *cpuVramWaitNs_ += cpuMode_ == X68000CpuMode::mhz10
+        *cpuBusWaitNs_ += cpuMode_ == X68000CpuMode::mhz10
             ? (graphics ? gvramWaitNs : tvramWaitNs)
             : (graphics ? fastGvramWaitNs : fastTvramWaitNs);
     }
+}
+
+void X68000Bus::advanceCpuPhase(std::uint32_t offset)
+{
+    if (offset > cpuPhaseNs_) {
+        // DMA can use this same bus while peripherals run; its transfers belong to the devices.
+        const auto cpuCycle = std::exchange(cpuCycleNs_, 0);
+        const auto wait = std::exchange(cpuBusWaitNs_, std::nullopt);
+        advance(offset - cpuPhaseNs_);
+        cpuBusWaitNs_ = wait;
+        cpuCycleNs_ = cpuCycle;
+        cpuPhaseNs_ = offset;
+    }
+}
+
+unsigned X68000Bus::finishCpuStep(std::uint32_t elapsed, std::uint32_t interruptTail)
+{
+    if (interruptTail && elapsed - interruptTail > cpuPhaseNs_) {
+        // DMA may perform a transfer or fetch a descriptor when we reach the
+        // sample. Keep both service points while a channel can use the bus.
+        if (!dma_.acceptsRequest(X68000Dma::floppyChannel)
+            && !dma_.acceptsRequest(X68000Dma::adpcmChannel)
+            && !dma_.acceptsRequest(X68000Dma::hardDiskChannel)) {
+            const auto level = advance(elapsed - cpuPhaseNs_, interruptTail);
+            cpuPhaseNs_ = elapsed;
+            return level;
+        }
+        advanceCpuPhase(elapsed - interruptTail);
+    }
+    const auto level = interruptTail ? interruptLevel() : 0;
+    advanceCpuPhase(elapsed);
+    return level;
 }
 
 std::optional<std::uint16_t> X68000Bus::read(
     std::uint32_t address, AccessWidth width, FunctionCode function)
 {
     address &= addressMask;
+    const auto transferStart = cpuTransferNs_;
+    cpuTransferNs_ += busClocks * cpuCycleNs_;
     if (address < ram_.size()) {
         if (const auto result = peekRam(address, width, function)) {
             return result;
         }
-    } else if (const auto result = peek(address, width, function)) {
+    } else {
+        const bool gpip = (address & 0xffe03e) == 0xe88000 && isSupervisor(function)
+            && (width == AccessWidth::word || (address & 1));
+        if (gpip && cpuCycleNs_) {
+            // A 68000 read latches data at the end of S6, after any DTACK wait.
+            const auto wait = !deviceWaits_ ? 0
+                : cpuMode_ == X68000CpuMode::mhz10 ? mfpReadWaitNs : fastMfpReadWaitNs;
+            advanceCpuPhase(transferStart + cpuCycleNs_ * dataLatchHalfClocks / 2
+                + cpuBusWaitNs_.value_or(0) + wait);
+        }
+        const auto result = peek(address, width, function);
+        if (!result) {
+            if (!fault_) fault_ = X68000BusFault{address, width, function, false};
+            return std::nullopt;
+        }
         addVramWait(address);
         if (address >= rom1Start) {
             overlay_ = false;
@@ -405,6 +460,9 @@ std::optional<std::uint16_t> X68000Bus::read(
             if (const auto hardReg = hardDiskRegister(address)) {
                 hardDisk_.consume(*hardReg);
             } else if (device == IoDevice::mfp) {
+                if (cpuBusWaitNs_) {
+                    *cpuBusWaitNs_ += cpuMode_ == X68000CpuMode::mhz10 ? mfpReadWaitNs : fastMfpReadWaitNs;
+                }
                 mfp_.consumeRead(reg);
             } else if (device == IoDevice::scc) {
                 scc_.consumeRead(reg);
@@ -424,6 +482,7 @@ std::optional<std::uint16_t> X68000Bus::read(
 bool X68000Bus::write(std::uint32_t address, AccessWidth width, FunctionCode function, std::uint16_t value)
 {
     address &= addressMask;
+    cpuTransferNs_ += busClocks * cpuCycleNs_;
     const bool supervisor = isSupervisor(function);
     if (width == AccessWidth::byte || (address & 1) == 0) {
         if (address < ram_.size() && !(overlay_ && address < rom1Size)
@@ -492,24 +551,37 @@ void X68000Bus::syncVideoPins()
     mfp_.setVideoPins(signal.hsync, signal.rasterCompare, signal.verticalDisplay);
 }
 
-void X68000Bus::advance(std::uint32_t ns)
+unsigned X68000Bus::advance(std::uint32_t ns, std::uint32_t interruptTail)
 {
-    system_.advance(ns);
-    scc_.advance(ns);
-    if (midiEnabled_) midi_.advance(ns);
+    const auto advancePorts = [this](std::uint32_t interval) {
+        system_.advance(interval);
+        scc_.advance(interval);
+        if (midiEnabled_) midi_.advance(interval);
+    };
+    advancePorts(ns - interruptTail);
     if (ns) {
         serviceAudioDma();
     }
+    unsigned sampledLevel = 0;
     while (ns) {
         const bool hardRequest = hardDmaRequested();
         if (!hardRequest) hardDmaRemainder_ = 0;
-        auto interval = std::min(ns, fdc_.nextEvent().value_or(ns));
-        interval = std::min(interval, audio_.nextEvent().value_or(interval));
-        if (hardRequest) interval = std::min(interval, hardDmaByteNs - hardDmaRemainder_);
-        interval = video_.nextSyncEdge(interval).value_or(interval);
+        const auto floppyEvent = fdc_.nextEvent();
+        auto event = floppyEvent.value_or(UINT32_MAX);
+        event = std::min(event, audio_.nextEvent().value_or(event));
+        if (hardRequest) event = std::min(event, hardDmaByteNs - hardDmaRemainder_);
+        const auto videoEdge = video_.nextSyncEdge(std::min(ns, event));
+        event = videoEdge.value_or(event);
+        auto interval = std::min(ns, event);
+        if (interruptTail && interval > ns - interruptTail
+            && (event <= interval || mfp_.nextEvent().value_or(UINT32_MAX) <= interval)) {
+            // An event could change IPL across the sample. With no events, the
+            // clock interval can straddle the sample and IPL will be the same.
+            interval = ns - interruptTail;
+        }
         mfp_.advance(interval);
         video_.advance(interval);
-        fdc_.advance(interval);
+        fdc_.advance(interval, floppyEvent);
         audio_.advance(interval);
         serviceDiskDma();
         if (hardRequest && (hardDmaRemainder_ += interval) == hardDmaByteNs) {
@@ -519,10 +591,16 @@ void X68000Bus::advance(std::uint32_t ns)
             fault_ = cpuFault;
         }
         serviceAudioDma();
-        syncVideoPins();
+        if (videoEdge == interval) syncVideoPins();
         mfp_.setOpmIrq(audio_.opmIrq());
         ns -= interval;
+        if (interruptTail && ns <= interruptTail) {
+            sampledLevel = interruptLevel();
+            advancePorts(interruptTail);
+            interruptTail = 0;
+        }
     }
+    return sampledLevel;
 }
 
 bool X68000Bus::hardDmaRequested() const
@@ -588,6 +666,12 @@ unsigned X68000Bus::interruptLevel() const
 
 std::optional<std::uint8_t> X68000Bus::acknowledgeInterrupt(unsigned level)
 {
+    if (cpuCycleNs_) {
+        // Six internal clocks and the stack write precede IACK. Sample the vector at S6.
+        advanceCpuPhase(cpuCycleNs_ * (2 * iackStartClocks + dataLatchHalfClocks) / 2
+            + cpuBusWaitNs_.value_or(0));
+        cpuTransferNs_ = cpuCycleNs_ * (iackStartClocks + busClocks);
+    }
     switch (level) {
     case 6: return mfp_.acknowledge();
     case 5: return scc_.acknowledge();
@@ -622,6 +706,7 @@ X68000::X68000(X68000Roms roms, const X68000PowerState& power, X68000Config conf
 void X68000::reset()
 {
     bus_.beginReset();
+    cpu_.setInterruptLevel(0);
     cpu_.reset();
 }
 
@@ -645,17 +730,30 @@ void X68000::joystick(unsigned port, std::uint8_t pressed)
 StepResult X68000::step()
 {
     bus_.clearFault();
-    const bool slow = bus_.cpuMode_ == X68000CpuMode::mhz10;
-    std::uint32_t vramWait = 0;
+    const auto cycleNs = bus_.cpuMode_ == X68000CpuMode::mhz10 ? slowCycleNs : fastCycleNs;
     const auto stepCpu = [&] {
+        bus_.cpuCycleNs_ = cycleNs;
+        bus_.cpuTransferNs_ = 0;
+        bus_.cpuPhaseNs_ = 0;
         if (bus_.deviceWaits_) {
-            bus_.cpuVramWaitNs_ = 0;
+            bus_.cpuBusWaitNs_ = 0;
         }
         const auto result = cpu_.step();
-        vramWait += std::exchange(bus_.cpuVramWaitNs_, std::nullopt).value_or(0);
+        const auto elapsed = result.cycles * cycleNs
+            + std::exchange(bus_.cpuBusWaitNs_, std::nullopt).value_or(0);
+        bus_.cpuCycleNs_ = 0;
+        if (elapsed) {
+            // Use the last bus cycle's S4 for IPL. A pin change in the tail is seen
+            // by the following instruction, even if it has arrived at the boundary.
+            const bool irqUnmasked = (cpu_.state().sr & 0x0700) < 0x0600;
+            cpu_.setInterruptLevel(bus_.finishCpuStep(elapsed, irqUnmasked ? iplTailHalfClocks * cycleNs / 2 : 0));
+            cycles_ += result.cycles;
+        }
+        // A fault may end the step after some bus time has already passed.
+        nanoseconds_ += bus_.cpuPhaseNs_;
         return result;
     };
-    cpu_.setInterruptLevel(bus_.interruptLevel());
+    if (cpu_.state().stopped) cpu_.setInterruptLevel(bus_.interruptLevel());
     auto result = stepCpu();
     if (result.status == StepStatus::stopped) {
         if (const auto idle = bus_.nextEvent()) {
@@ -665,10 +763,6 @@ StepResult X68000::step()
             result = stepCpu();
         }
     }
-    cycles_ += result.cycles;
-    const auto elapsed = result.cycles * (slow ? slowCycleNs : fastCycleNs) + vramWait;
-    nanoseconds_ += elapsed;
-    bus_.advance(elapsed);
     return result;
 }
 
