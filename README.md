@@ -6,6 +6,7 @@ ace68k は Windows 11 x64 向けの SHARP X68000 エミュレーターです。�
 
 - CPU は 10／16 MHz、RAM は 1〜12 MiB。フロッピードライブは 2〜4 台
 - 2HD フロッピー、SASI／SCSI HDD の起動と読み書き。ブランクイメージの作成にも対応
+- [Windows フォルダー共有](docs/USAGE.md#windows-フォルダー共有)。WINDRV.SYS または WindrvXM.SYS を使って Human68k から読み書き可能
 - YM2151 FM、MSM6258 ADPCM、CZ-6BM1 相当の MIDI OUT
 - 日本語・英語の UI、ウィンドウ・全画面表示、キーボード・マウス・2 ボタンのジョイパッド
 
@@ -25,6 +26,7 @@ ace68k is a SHARP X68000 emulator for Windows 11 x64. It uses an original MC6800
 
 - 10 and 16 MHz CPU modes, 1–12 MiB of RAM, and two to four floppy drives
 - Boot and read/write support for 2HD floppies and SASI/SCSI hard disks, with blank image creation
+- [Windows folder sharing](docs/USAGE.md#windows-folder-sharing) with read/write access from Human68k using WINDRV.SYS or WindrvXM.SYS
 - YM2151 FM, MSM6258 ADPCM, and CZ-6BM1-compatible MIDI OUT
 - Japanese and English UI, windowed and fullscreen display, keyboard, mouse, and two-button gamepads
 

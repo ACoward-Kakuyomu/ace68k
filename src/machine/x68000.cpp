@@ -26,6 +26,7 @@ constexpr std::uint32_t sramEnd = sramStart + X68000Sram{}.size();
 constexpr std::uint32_t dmaBase = 0xe84000;
 constexpr std::uint32_t hardDiskBase = 0xe96000;
 constexpr std::uint32_t midiBase = 0xeafa00;
+constexpr std::uint32_t windrvPort = 0xe9f000;
 
 std::optional<unsigned> sasiRegister(std::uint32_t address)
 {
@@ -166,6 +167,10 @@ void X68000Bus::resetDevices()
     hardDmaRemainder_ = 0;
     audio_.reset();
     if (midiEnabled_) midi_.reset();
+#ifdef _WIN32
+    if (share_) share_->reset();
+    windrvActivity_ = false;
+#endif
     iocEnable_ = iocVector_ = iocSignals_ = iocPending_ = 0;
 }
 
@@ -336,6 +341,10 @@ std::optional<std::uint16_t> X68000Bus::peek(
         return std::nullopt;
     }
     if (isSupervisor(function)) {
+        if (address == windrvPort && width == AccessWidth::byte && function == FunctionCode::supervisorData) {
+            // WINDRV.SYS probes directly, without a bus error handler.
+            return windrvCpu_ ? 'W' : 'X';
+        }
         if (address >= iplStart) {
             return readMemory(roms_.ipl, address - iplStart, width);
         }
@@ -479,6 +488,33 @@ std::optional<std::uint16_t> X68000Bus::read(
     return std::nullopt;
 }
 
+void X68000Bus::executeWindrv()
+{
+    constexpr unsigned invalidCommand = 0x5003;
+    const auto request = windrvCpu_->a[5] & addressMask;
+    auto& result = windrvCpu_->d[0];
+    result = invalidCommand;
+    if (request >= ram_.size() || (overlay_ && request < rom1Size)) return;
+    const auto length = ram_[request];
+    if (length < 5 || length > ram_.size() - request) return;
+    auto* header = ram_.data() + request;
+    // Human68k 3.02 puts the starting drive immediately after its 22-byte init packet.
+    const unsigned command = header[2] & 0x7f;
+    if (command == 0x40 && length >= 22 && ram_.size() - request > 22 && header[22] < 26) {
+        header[13] = 1;
+        result = 0;
+#ifdef _WIN32
+        share_->reset();
+    } else if (command != 0x40 && length >= 26 && !overlay_) {
+        result = header[1] == 0 ? share_->execute(ram_, header) : 0x5001;
+        windrvActivity_ = true;
+#endif
+    }
+    // Human68k stores the device error low byte first, unlike normal RAM words.
+    header[3] = static_cast<std::uint8_t>(result);
+    header[4] = static_cast<std::uint8_t>(result >> 8);
+}
+
 bool X68000Bus::write(std::uint32_t address, AccessWidth width, FunctionCode function, std::uint16_t value)
 {
     address &= addressMask;
@@ -491,6 +527,11 @@ bool X68000Bus::write(std::uint32_t address, AccessWidth width, FunctionCode fun
                 ram_[address++] = static_cast<std::uint8_t>(value >> 8);
             }
             ram_[address] = static_cast<std::uint8_t>(value);
+            return true;
+        }
+        if (address == windrvPort && width == AccessWidth::byte && function == FunctionCode::supervisorData
+            && windrvCpu_ && cpuCycleNs_) {
+            executeWindrv();
             return true;
         }
         if (supervisor && address >= areaSetStart && address < areaSetEnd
@@ -701,7 +742,14 @@ std::optional<std::uint8_t> X68000Bus::acknowledgeInterrupt(unsigned level)
 
 X68000::X68000(X68000Roms roms, const X68000PowerState& power, X68000Config config)
     : bus_(std::move(roms), power, config), cpu_(bus_)
-{}
+{
+    if (!config.sharedFolder.empty()) {
+#ifdef _WIN32
+        bus_.share_.emplace(config.sharedFolder, config.sharedFolderWritable);
+#endif
+        bus_.windrvCpu_ = &cpu_.state();
+    }
+}
 
 void X68000::reset()
 {

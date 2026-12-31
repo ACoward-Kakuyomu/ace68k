@@ -9,6 +9,9 @@
 #include "machine/x68000_scc.h"
 #include "machine/x68000_system_io.h"
 #include "machine/x68000_video.h"
+#ifdef _WIN32
+#include "machine/windrv_share.h"
+#endif
 
 #include <vector>
 
@@ -22,6 +25,8 @@ struct X68000Config {
     bool audioFiltering{};
     unsigned floppyDrives{X68000Fdc::minDrives};
     bool deviceWaits{true};
+    std::filesystem::path sharedFolder;
+    bool sharedFolderWritable{};
 };
 
 struct X68000Roms {
@@ -76,6 +81,14 @@ public:
     {
         return fdc_.takeActivity() | (hardDisk_.takeActivity() ? hardDiskActivityBit : 0);
     }
+#ifdef _WIN32
+    bool takeWindrvActivity()
+    {
+        if (!windrvActivity_) return false;
+        windrvActivity_ = false;
+        return true;
+    }
+#endif
 
 private:
     friend class X68000;
@@ -83,6 +96,7 @@ private:
     std::optional<std::uint16_t> peekRam(std::uint32_t address, AccessWidth width, FunctionCode function) const;
     std::optional<std::uint16_t> peekPeripheral(std::uint32_t address, AccessWidth width) const;
     bool writePeripheral(std::uint32_t address, AccessWidth width, std::uint16_t value);
+    void executeWindrv();
     void addVramWait(std::uint32_t address);
     void advanceCpuPhase(std::uint32_t offset);
     unsigned finishCpuStep(std::uint32_t elapsed, std::uint32_t interruptTail);
@@ -107,6 +121,11 @@ private:
     X68000Audio audio_;
     X68000Midi midi_;
     bool midiEnabled_{};
+    CpuState* windrvCpu_{};
+#ifdef _WIN32
+    std::optional<WindrvShare> share_;
+    bool windrvActivity_{};
+#endif
     unsigned iocEnable_{};
     unsigned iocVector_{};
     unsigned iocSignals_{};

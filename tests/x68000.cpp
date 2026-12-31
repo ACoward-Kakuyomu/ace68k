@@ -1242,6 +1242,103 @@ void mfpReadWait()
     step(8, 738, "Enabling device waits restores MFP read timing");
 }
 
+void windrv()
+{
+    constexpr auto port = 0xe9f000u;
+    X68000 machine(images({0x1039, 0x00e9, 0xf000})); // MOVE.B port,D0
+    machine.reset();
+    expect(machine.step().status == StepStatus::executed && machine.cpuState().d[0] == 'X',
+        "Disabled WINDRV must allow the original driver's unprotected identification read");
+    expect(!machine.bus().write(port, byte, supervisor, 0x40), "Disabled port rejects execution");
+
+    constexpr unsigned header = 0x4000;
+    X68000 enabled(images({
+        0x1039, 0x00e9, 0xf000, // MOVE.B port,D0
+        0x2a7c, 0, header,      // MOVEA.L #header,A5
+        0x7040,                 // MOVEQ #$40,D0
+        0x13c0, 0x00e9, 0xf000, // MOVE.B D0,port
+        0x7040, 0x13c0, 0x00e9, 0xf000,
+#ifdef _WIN32
+        0x7057, 0x13c0, 0x00e9, 0xf000,
+        0x704d, 0x13c0, 0x00e9, 0xf000,
+#endif
+        0x705f, 0x13c0, 0x00e9, 0xf000,
+        0x2a7c, 0x001f, 0xffea, // Header fits but the drive base falls outside RAM
+        0x7040, 0x13c0, 0x00e9, 0xf000,
+        0x7040, 0x13c0, 0x00e9, 0xf000
+    }), {}, {.sharedFolder = "local"});
+    enabled.reset();
+    auto& bus = enabled.bus();
+    expect(enabled.step().status == StepStatus::executed && enabled.cpuState().d[0] == 'W',
+        "Both drivers recognize the synchronous WINDRV identifier");
+    expect(bus.peek(port, byte, supervisor) == 'W' && !bus.read(port, byte, user)
+        && !bus.read(port, byte, program) && !bus.read(port, word, supervisor)
+        && !bus.read(port + 1, byte, supervisor) && !bus.write(port, word, supervisor, 0x40),
+        "Only the supervisor data byte at port zero identifies WINDRV");
+    putByte(bus, header, 22); // Human68k 3.02 supplies the drive base after the declared length.
+    putByte(bus, header + 2, 0x40);
+    putByte(bus, header + 13, 0xff);
+    putByte(bus, header + 14, 0xab);
+    putByte(bus, header + 22, 2);
+    enabled.step();
+    enabled.step();
+    X68000Dma dma;
+    dma.write(5, 0x02);
+    dma.write(0x0b, 1);
+    dma.write(0x0e, 0x40);
+    dma.write(0x0f, 2);
+    dma.write(0x15, 0xe9);
+    dma.write(0x16, 0xf0);
+    dma.write(0x31, 5);
+    dma.write(7, 0x80);
+    expect(!dma.service(bus, 0, true) && dma.read(1) == 10
+        && bus.peek(header + 13, byte, supervisor) == 0xff && enabled.cpuState().d[0] == 0x40,
+        "A DMA write cannot submit a CPU request");
+    expect(enabled.step().cycles == 16 && enabled.cpuState().d[0] == 0 && enabled.cpuState().a[5] == header
+        && bus.peek(header + 13, byte, supervisor) == 1 && bus.peek(header + 14, byte, supervisor) == 0xab
+        && bus.peek(header + 22, byte, supervisor) == 2,
+        "Initialization returns one unit without changing drive base or resident address");
+    putByte(bus, header, 26);
+    putByte(bus, header + 13, 0xff);
+    enabled.step();
+    enabled.step();
+    expect(enabled.cpuState().d[0] == 0 && bus.peek(header + 13, byte, supervisor) == 1,
+        "A longer request containing the drive base is also valid");
+#ifdef _WIN32
+    expect(!bus.takeWindrvActivity(), "Identification and initialization do not perform host requests");
+    putByte(bus, header + 2, 0x57);
+    putByte(bus, header + 18, 0xff);
+    enabled.step();
+    enabled.step();
+    expect(enabled.cpuState().d[0] == 0 && bus.peek(header + 18, word, supervisor) == 0,
+        "Human68k can check the mounted remote medium");
+    expect(bus.takeWindrvActivity() && !bus.takeWindrvActivity(), "Report each synchronous request once");
+    putByte(bus, header + 2, 0x4d);
+    enabled.step();
+    enabled.step();
+    expect(enabled.cpuState().d[0] == 0x700d && bus.peek(header + 3, byte, supervisor) == 0x0d
+        && bus.peek(header + 4, byte, supervisor) == 0x70, "Read-only share rejects writes");
+    expect(bus.takeWindrvActivity(), "Completed failed requests also yield to the frontend");
+#endif
+    putByte(bus, header + 2, 0x5f);
+    enabled.step();
+    enabled.step();
+    expect(enabled.cpuState().d[0] == 0x5003 && bus.peek(header + 3, byte, supervisor) == 3
+        && bus.peek(header + 4, byte, supervisor) == 0x50, "Unsupported command returns low byte first");
+    putByte(bus, 0x1fffea, 22);
+    putByte(bus, 0x1fffec, 0x40);
+    enabled.step();
+    enabled.step();
+    expect(enabled.step().status == StepStatus::executed && enabled.cpuState().d[0] == 0x5003
+        && !bus.fault(), "Out-of-range request fails without accessing the bus");
+    putByte(bus, 0x1fffea, 26);
+    putByte(bus, 0x1fffed, 0xaa);
+    enabled.step();
+    enabled.step();
+    expect(enabled.cpuState().d[0] == 0x5003 && bus.peek(0x1fffed, byte, supervisor) == 0xaa,
+        "Truncated header is rejected before any write");
+}
+
 void diskIo()
 {
     X68000 machine(images({0x60fe}));
@@ -1428,6 +1525,8 @@ int main(int argc, char** argv)
             inputPorts();
         } else if (test == "system_io") {
             systemIo();
+        } else if (test == "windrv") {
+            windrv();
         } else if (test == "guest_irq") {
             videoIrqPhases();
             guestIrq();

@@ -20,6 +20,8 @@ ctest --preset windows-x64-sdl
 
 `ace68k_trace.exe` の `--until-ms MSEC` は、ゲストの起動から指定した仮想時刻に達したところで実行を止めます。`--frame` と組み合わせると、その時点で完成している直近の映像フレームを保存できます。命令数の上限は引き続き適用され、指定時刻より先に上限に達するとエラーになります。
 
+Windows の共有機能だけをテストするには `ctest --preset windows-x64-sdl -R windrv` を実行します。ポートの応答と、ビルド先の `local` 内に作る一時フォルダーでのファイル操作を確認します。テスト先はハードリンクを作成できるローカルドライブを使ってください。実際のドライバーで試す手順は [Windows フォルダー共有](USAGE.md#windows-フォルダー共有)を参照してください。
+
 ## 配布 ZIP と GitHub Actions
 
 Release ビルド後にリポジトリのルートで実行します。
@@ -61,6 +63,8 @@ The executable, SDL3 DLL, and license texts for SDL3 and nlohmann/json are place
 The build and bundled CTest suite require no ROMs or disk images. To build the core and headless tracing tool, use the `windows-x64` preset for configure, build, and test. This configuration needs no `SDL3_DIR`.
 
 Use `--until-ms MSEC` with `ace68k_trace.exe` to stop at the requested virtual time after guest startup. Combine it with `--frame` to save the latest completed video frame at that point. The instruction limit still applies, and the tool reports an error if it reaches that limit before the requested time.
+
+Run `ctest --preset windows-x64-sdl -R windrv` to check the sharing port and file operations in a temporary folder under `local` in the build directory. Use a local drive that supports hard links for these tests. To try the guest drivers, see [Windows folder sharing](USAGE.md#windows-folder-sharing).
 
 ### Distribution ZIP and GitHub Actions
 

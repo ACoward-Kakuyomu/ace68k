@@ -26,6 +26,30 @@
 
 ウィンドウと全画面の下端に、フロッピーはドライブごと、SASI／SCSI HDD は共通の1灯でアクセスランプを表示します。読み書きやシークなどの動作中に点灯し、アクセス後も約150 ms 点灯します。既定は表示です。**表示 → ディスクアクセス** で切り替えた設定は次回起動時にも復元されます。非表示にするとウィンドウはランプ分だけ縮みます。
 
+## Windows フォルダー共有
+
+Human68k から Windows のローカルフォルダーを 1 台のドライブとして使えます。共有は起動時には無効です。まず、共有したいファイルだけを入れた専用フォルダーを読み取り専用で試してください。
+
+1. Human68k 3.02 の起動ディスクのコピーを用意します。[EX68](https://www.ksky.ne.jp/~yamama/emul/index.htm) 付属の `WINDRV.SYS` または [WindrvXM](https://coexe.web.fc2.com/xm6.html) の `WindrvXM.SYS`（0.27 で確認）のどちらか一方を起動ディスクのルートに置き、`CONFIG.SYS` に対応する 1 行を追加します。ドライバーは同梱していません。
+
+   | ドライバー | CONFIG.SYS |
+   | --- | --- |
+   | WINDRV | `DEVICE=\WINDRV.SYS` |
+   | WindrvXM | `DEVICE=\WindrvXM.SYS` |
+
+2. **メディア → 共有フォルダー（次回コールドブート時）** で読み取り専用または書き込み可能を選び、フォルダーを指定します。
+3. 起動 FD をドライブ 0 に装填し、**マシン → ドライブ 0 からコールドブート** を選びます。起動時にドライバーが表示するドライブ名を確認します。
+
+**書き込みを許可すると、ゲストによる上書きや削除がサブフォルダーも含めて Windows に即時反映されます。** 別名保存や終了時の確認はありません。確認画面で共有先を確かめてください。
+
+共有が C: なら `DIR C:\` で一覧を表示します。`COPY C:\TEST.TXT A:\TEST.TXT` で書き込み可能な FD に取り込めます。FD の変更を残すには **別名で保存** を使います。書き込み可能な共有なら `COPY A:\TEST.TXT C:\BACK.TXT` で Windows にコピーできます。
+
+共有の変更や **無効** の選択は次回のコールドブートで反映されます。**End** では変わりません。一時 HDD 起動中は共有できません。アプリ終了時に共有先とアクセス権は保存されません。
+
+- ドライブ直下、ネットワーク共有、再解析ポイント、複数のハードリンクを持つファイルは対象外です。ゲストの使用中は Windows 側で共有内容を変更しないでください。
+- 名前は CP932 で往復変換できる基本名 18 バイト、拡張子 3 バイト以内です。空白や複数のピリオドを含む名前、変換時に衝突する名前、2 GiB 以上のファイルは表示されません。
+- 両ドライバーとも WINDRV 互換の同期方式で動作します。遅い入出力では一時的に処理が止まることがあります。空き容量の表示は読み取り専用なら 0、書き込み可能なら最大 65,534 KiB です。
+
 ## 操作と起動オプション
 
 | 操作 | キーまたはメニュー |
@@ -84,6 +108,30 @@ Settings are stored in `settings.json`, and SRAM for the regular environment is 
 - The **Media** menu can create a 2HD XDF or HDM formatted for Human68k, a SASI HDF (10, 20, or 40 MiB), or a SCSI HDS (in 1 MiB increments up to 2 TiB). Initialize new HDDs in the guest with a utility such as Human68k `FORMAT`. The available space and file size limit of the destination also limit image creation.
 
 The bottom strip shows one indicator per floppy drive and a shared HDD indicator for SASI and SCSI in both windowed and fullscreen modes. The indicators light during operations such as reads, writes, and seeks, and stay lit for about 150 ms afterward. **View → Disk activity** controls visibility and saves the choice for the next launch. Hiding the indicators shrinks the window by the height of the strip.
+
+### Windows folder sharing
+
+Human68k can access one local Windows folder as a drive. Sharing starts disabled. Try read-only access first with a dedicated folder containing only the files you want to share.
+
+1. Make a copy of your Human68k 3.02 boot disk. Put either `WINDRV.SYS` from [EX68](https://www.ksky.ne.jp/~yamama/emul/index.htm) or `WindrvXM.SYS` from [WindrvXM](https://coexe.web.fc2.com/xm6.html) (tested with 0.27) in its root directory. Add just the matching line to `CONFIG.SYS`. Neither driver is bundled.
+
+   | Driver | CONFIG.SYS |
+   | --- | --- |
+   | WINDRV | `DEVICE=\WINDRV.SYS` |
+   | WindrvXM | `DEVICE=\WindrvXM.SYS` |
+
+2. Under **Media → Shared folder (next cold boot)**, select read-only or writable access and choose the folder.
+3. Insert the boot floppy in Drive 0 and select **Machine → Cold boot from Drive 0**. Check the drive letter reported by the driver at startup.
+
+**With writable access, guest overwrites and deletions take effect immediately on Windows, including in subfolders.** There is no Save as step or exit prompt. Check the path in the confirmation dialog.
+
+If the shared drive is C:, use `DIR C:\` to list it. Run `COPY C:\TEST.TXT A:\TEST.TXT` to copy a file to a writable floppy. Use **Save as** to keep the floppy changes. With writable sharing, run `COPY A:\TEST.TXT C:\BACK.TXT` to copy a file to Windows.
+
+Changes, including selecting **Disabled**, take effect on the next cold boot. **End** keeps the current mount. Sharing is unavailable during a temporary HDD boot. The app forgets the folder and access mode on exit.
+
+- Drive roots, network shares, reparse points and files with multiple hard links are excluded. Avoid changing shared files from Windows while the guest uses them.
+- Names must round-trip through CP932, with up to 18 bytes for the base name and 3 for the extension. Names with spaces or multiple dots, names that collide after conversion and files of 2 GiB or larger are hidden.
+- Both drivers use synchronous WINDRV compatibility mode. Slow I/O can briefly pause emulation. Reported free space is zero for read-only access and capped at 65,534 KiB for writable access.
 
 ### Controls and startup options
 

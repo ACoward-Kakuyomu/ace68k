@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
+#undef interface
 #include <winver.h>
 
 #include <SDL3/SDL.h>
@@ -150,7 +153,7 @@ enum Menu {
     openSasi, openScsi, openScsiExternal, configureHardDisk, toggleFullSpeed, fullscreenPopup, aboutApp,
     toggleAudioFiltering, createBlankFloppy,
     createBlankHardDisk, openWritableSasi, openWritableScsi, openWritableScsiExternal, bootFromFloppy, toggleDeviceWaits,
-    toggleDiskActivity,
+    toggleDiskActivity, selectSharedFolder, disableSharedFolder, selectWritableFolder,
     mountFd0 = 130, ejectFd0 = 140, ram1 = 150, sendXf1 = 170, mountWritableFd0 = 180, saveFd0 = 190,
     scalePixelArt = 200, scaleNearest, scaleBilinear,
     floppyCount2 = 210,
@@ -366,6 +369,29 @@ fs::path chooseFile(HWND owner, const wchar_t* title, const wchar_t* filter,
         return {};
     }
     return fs::path(file.c_str());
+}
+
+fs::path chooseSharedFolder(HWND owner)
+{
+    const auto check = [](HRESULT result) {
+        if (FAILED(result)) throw std::runtime_error(uiText(Message::FileDialogError));
+    };
+    check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
+    check(dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST
+        | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT));
+    check(dialog->SetTitle(wide(Message::SharedFolder)));
+    const auto result = dialog->Show(owner);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    check(result);
+    Microsoft::WRL::ComPtr<IShellItem> folder;
+    check(dialog->GetResult(&folder));
+    PWSTR path{};
+    check(folder->GetDisplayName(SIGDN_FILESYSPATH, &path));
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> name(path, CoTaskMemFree);
+    return fs::path(name.get());
 }
 
 constexpr std::array diskBusLabels{Message::Sasi, Message::InternalScsi, Message::ExternalScsi};
@@ -767,6 +793,8 @@ private:
     std::optional<WindowPosition> windowedPosition_;
     X68000Sram savedSram_;
     std::optional<HardDiskConnection> temporaryDisk_;
+    fs::path sharedFolder_;
+    bool sharedFolderWritable_{};
     struct MountedFloppy {
         fs::path path;
         std::vector<std::uint8_t> saved;
@@ -880,6 +908,10 @@ void Frontend::buildMenu()
     addHardDisk(L"SASI (.hdf)", openSasi, openWritableSasi, true);
     addHardDisk(wide(Message::InternalScsiImage), openScsi, openWritableScsi, !roms_.scsiInternal.empty());
     addHardDisk(wide(Message::ExternalScsiImage), openScsiExternal, openWritableScsiExternal, !roms_.scsiExternal.empty());
+    const auto shared = popup(media, wide(Message::SharedFolder));
+    add(shared, disableSharedFolder, wide(Message::Disabled));
+    add(shared, selectSharedFolder, wide(Message::SelectSharedFolder));
+    add(shared, selectWritableFolder, wide(Message::SelectWritableFolder));
     AppendMenuW(media, MF_SEPARATOR, 0, nullptr);
     add(media, createBlankFloppy, wide(Message::NewFloppy));
     add(media, createBlankHardDisk, wide(Message::NewHardDisk));
@@ -1236,7 +1268,12 @@ void Frontend::boot(Boot mode, std::optional<HardDiskConnection> temporary)
             power.sram[0x0f] = internal ? 0 : 0x20;
         }
     }
-    auto next = std::make_unique<X68000>(std::move(roms), power, config_);
+    auto bootConfig = config_;
+    if (!temporary && WindrvShare::available(sharedFolder_)) {
+        bootConfig.sharedFolder = sharedFolder_;
+        bootConfig.sharedFolderWritable = sharedFolderWritable_;
+    }
+    auto next = std::make_unique<X68000>(std::move(roms), power, bootConfig);
     for (const auto& disk : disks) {
         if (!next->bus().mountHardDiskFile(disk.bus, system_ / disk.path, !disk.writable, disk.id)) {
             const auto path = (system_ / disk.path).u8string();
@@ -1317,6 +1354,9 @@ void Frontend::updateTitle()
             MF_BYCOMMAND | (count == config_.floppyDrives ? MF_CHECKED : MF_UNCHECKED));
     }
     CheckMenuItem(menu_, pauseMachine, MF_BYCOMMAND | (paused_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(menu_, selectSharedFolder, selectWritableFolder,
+        sharedFolder_.empty() ? disableSharedFolder : sharedFolderWritable_ ? selectWritableFolder : selectSharedFolder,
+        MF_BYCOMMAND);
     CheckMenuItem(menu_, toggleFullSpeed, MF_BYCOMMAND | (fullSpeed_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu_, toggleAudioFiltering, MF_BYCOMMAND | (config_.audioFiltering ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu_, toggleDeviceWaits, MF_BYCOMMAND | (config_.deviceWaits ? MF_CHECKED : MF_UNCHECKED));
@@ -1407,6 +1447,20 @@ void Frontend::command(unsigned action)
             boot(Boot::temporary, HardDiskConnection{interface, std::move(path), writableDisk});
             break;
         }
+        case selectSharedFolder: case selectWritableFolder: {
+            auto path = chooseSharedFolder(hwnd_);
+            if (path.empty()) break;
+            if (!WindrvShare::available(path)) throw std::runtime_error(uiText(Message::InvalidSharedFolder));
+            if (action == selectWritableFolder) {
+                const auto warning = path.wstring() + L"\n\n" + wide(Message::ConfirmWritableFolder);
+                if (MessageBoxW(hwnd_, warning.c_str(), wide(Message::SharedFolder),
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) break;
+            }
+            sharedFolder_ = std::move(path);
+            sharedFolderWritable_ = action == selectWritableFolder;
+            break;
+        }
+        case disableSharedFolder: sharedFolder_.clear(); sharedFolderWritable_ = false; break;
         case configureHardDisk: {
             HardDiskSettingsDialog dialog{system_, roms_, configured_.hardDisks};
             const auto result = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ACE68K_DISK_SETTINGS_DIALOG_ID),
@@ -1700,6 +1754,15 @@ bool Frontend::advance(unsigned menuKey)
             deadline_ = before;
             break;
         }
+        if (machine_->bus().takeWindrvActivity()) {
+            const auto completed = SDL_GetTicksNS();
+            if (completed - now >= executionSliceNs) {
+                // Service events between synchronous requests. Keep the guest deadline,
+                // but don't turn a slow host I/O slice into another catch-up burst.
+                hostTime_ = completed;
+                break;
+            }
+        }
     }
     if (stream_ && !queueAudio()) {
         stream_.reset();
@@ -1880,7 +1943,7 @@ void Frontend::run()
             }
         }
         render();
-        if (!fullSpeed_ || !advanced) SDL_Delay(1);
+        if (!advanced || (!fullSpeed_ && machine_->nanoseconds() >= deadline_)) SDL_Delay(1);
     }
 }
 
